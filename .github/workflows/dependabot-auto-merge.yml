@@ -1,12 +1,16 @@
 # Dependabot's patch and minor updates merge themselves once the four checks
 # pass. A major bump stays open to be read: that is the one where behaviour
 # changes, and merging it is a decision rather than a chore.
+#
+# Note what this workflow cannot do: the merge it enables is attributed to
+# `github-actions[bot]`, and GitHub raises no event for a token's work, so not
+# even a `closed` trigger would fire afterwards. `ci.yml`'s daily timer is the
+# net under that, not a reaction to the merge.
 name: dependabot-auto-merge
 
 on:
   pull_request_target:
     branches: [dev]
-    types: [opened, synchronize, reopened, closed]
 
 permissions:
   contents: write
@@ -22,7 +26,7 @@ jobs:
   # request's own code. This job only calls the API, and the login check is what
   # keeps every other author out of it.
   auto-merge:
-    if: github.event.action != 'closed' && github.event.pull_request.user.login == 'dependabot[bot]'
+    if: github.event.pull_request.user.login == 'dependabot[bot]'
     runs-on: ubuntu-latest
     steps:
       - name: Read the update type
@@ -48,18 +52,3 @@ jobs:
             exit 0
           fi
           gh pr merge "$PR" -R "$GITHUB_REPOSITORY" --auto --merge
-
-  # A merge made with this workflow's token does not trigger the push workflows,
-  # so `dev` would take a week of Dependabot merges with nothing run on its head.
-  # Ask for `ci` on `dev` by hand instead: `workflow_dispatch` is the one event a
-  # token-made push still raises.
-  retest-dev:
-    if: >-
-      github.event.action == 'closed' &&
-      github.event.pull_request.merged &&
-      github.event.pull_request.merged_by.login == 'github-actions[bot]'
-    runs-on: ubuntu-latest
-    steps:
-      - env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh workflow run ci.yml -R "$GITHUB_REPOSITORY" --ref dev

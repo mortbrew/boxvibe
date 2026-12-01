@@ -57,10 +57,12 @@ docs/setup.md          <- this file
 
 Three jobs, so a formatting failure answers in seconds instead of after a full
 build. `msrv` reads `rust-version` from `Cargo.toml` so the README's stated
-minimum cannot drift away from what actually builds.
+minimum cannot drift away from what actually builds. It also runs on a daily
+timer, because a Dependabot auto-merge raises no event that would start it.
 
 ```yaml
-# Build, test and lint on Linux for every push and pull request to main or dev.
+# Build, test and lint on Linux for every push and pull request to main or dev,
+# and once a day on top of that.
 name: ci
 
 on:
@@ -68,9 +70,11 @@ on:
     branches: [main, dev]
   pull_request:
     branches: [main, dev]
-  # `dependabot-auto-merge` asks for this by hand: a merge made with the
-  # workflow's token does not raise the push above.
-  workflow_dispatch:
+  # A Dependabot auto-merge is attributed to `github-actions[bot]`, and a token's
+  # work raises no event, so nothing runs on `dev`'s new head. This timer is the
+  # net under that: the branch is checked once a day whatever merged it.
+  schedule:
+    - cron: "47 4 * * *"
 
 permissions:
   contents: read
@@ -429,21 +433,27 @@ token, so `pull_request` could not enable anything. That event runs with a write
 token, which is why the job never checks out the pull request and only calls the
 API, and why it is gated on the author being `dependabot[bot]`.
 
-`retest-dev` exists because a merge made with the workflow's own token does not
-raise `push`, so `ci` would never run on `dev`'s new head.
-`workflow_dispatch` is the one event such a token still raises, hence the
-dispatch in `ci.yml`.
+The merge it enables is attributed to `github-actions[bot]`, and GitHub raises no
+event for a token's work — not a `push`, and not a `closed` pull request, so no
+job of ours can react to it. `ci.yml`'s daily timer is the net under that. A
+user or app token in place of `GITHUB_TOKEN` would make the merge look like that
+actor and raise the `push`; that needs a stored secret, which is why it is not
+done here.
 
 ```yaml
 # Dependabot's patch and minor updates merge themselves once the four checks
 # pass. A major bump stays open to be read: that is the one where behaviour
 # changes, and merging it is a decision rather than a chore.
+#
+# Note what this workflow cannot do: the merge it enables is attributed to
+# `github-actions[bot]`, and GitHub raises no event for a token's work, so not
+# even a `closed` trigger would fire afterwards. `ci.yml`'s daily timer is the
+# net under that, not a reaction to the merge.
 name: dependabot-auto-merge
 
 on:
   pull_request_target:
     branches: [dev]
-    types: [opened, synchronize, reopened, closed]
 
 permissions:
   contents: write
@@ -459,7 +469,7 @@ jobs:
   # request's own code. This job only calls the API, and the login check is what
   # keeps every other author out of it.
   auto-merge:
-    if: github.event.action != 'closed' && github.event.pull_request.user.login == 'dependabot[bot]'
+    if: github.event.pull_request.user.login == 'dependabot[bot]'
     runs-on: ubuntu-latest
     steps:
       - name: Read the update type
@@ -485,21 +495,6 @@ jobs:
             exit 0
           fi
           gh pr merge "$PR" -R "$GITHUB_REPOSITORY" --auto --merge
-
-  # A merge made with this workflow's token does not trigger the push workflows,
-  # so `dev` would take a week of Dependabot merges with nothing run on its head.
-  # Ask for `ci` on `dev` by hand instead: `workflow_dispatch` is the one event a
-  # token-made push still raises.
-  retest-dev:
-    if: >-
-      github.event.action == 'closed' &&
-      github.event.pull_request.merged &&
-      github.event.pull_request.merged_by.login == 'github-actions[bot]'
-    runs-on: ubuntu-latest
-    steps:
-      - env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh workflow run ci.yml -R "$GITHUB_REPOSITORY" --ref dev
 ```
 
 ### `.cursor/rules/versioning-and-testing.mdc`
@@ -632,7 +627,7 @@ bypass, so it can only merge green.
 
 `strict_required_status_checks_policy` stays `false` so a stale Dependabot PR is
 not stranded — nothing rebases it. The gap that leaves is closed on the other
-side: `retest-dev` in §2 runs `ci` on `dev` once the bot's merge lands.
+side: `ci.yml`'s daily timer tests `dev`'s head whatever merged it.
 
 ```sh
 gh api -X POST repos/mortbrew/<repo>/rulesets --input - <<'JSON'

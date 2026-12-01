@@ -1,4 +1,5 @@
-# Build, test and lint on Linux for every push and pull request to main or dev.
+# Build, test and lint on Linux for every push and pull request to main or dev,
+# and once a day on top of that.
 name: ci
 
 on:
@@ -6,9 +7,11 @@ on:
     branches: [main, dev]
   pull_request:
     branches: [main, dev]
-  # `dependabot-auto-merge` asks for this by hand: a merge made with the
-  # workflow's token does not raise the push above.
-  workflow_dispatch:
+  # A Dependabot auto-merge is attributed to `github-actions[bot]`, and a token's
+  # work raises no event, so nothing runs on `dev`'s new head. This timer is the
+  # net under that: the branch is checked once a day whatever merged it.
+  schedule:
+    - cron: "47 4 * * *"
 
 permissions:
   contents: read

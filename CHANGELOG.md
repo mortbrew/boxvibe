@@ -11,7 +11,7 @@ Internal bullets are for maintainers and never reach the screen.
 - **What's new in About reads as a headline with its detail under it.** The bold opening sentence is drawn as the headline, every wrapped row hangs at the note's own column instead of the panel margin, and the changelog's code markers no longer print. A note too long for the panel is cut with an ellipsis, so Update Now keeps its place.
 
 ### Internal
-- **Dependabot's patch and minor pull requests merge themselves.** One grouped pull request per ecosystem per week instead of one per crate, and a merge lands once `fmt`, `ci`, `msrv` and `CodeQL` are green; a major bump stays open for Toby. A merge the bot makes does not raise a push, so `ci` is asked for on `dev` afterwards.
+- **Dependabot's patch and minor pull requests merge themselves.** One grouped pull request per ecosystem per week instead of one per crate, and a merge lands once `fmt`, `ci`, `msrv` and `CodeQL` are green; a major bump stays open for Toby. Such a merge is the bot's, and it raises no event at all, so `ci` also runs on a daily timer.
 
 ## 0.6.6 (2026-11-25)
 

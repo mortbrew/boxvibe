@@ -1,4 +1,10 @@
 # Weekly pull requests for newer crates and newer GitHub Actions.
+#
+# One pull request per ecosystem per week, grouped, instead of one per crate:
+# every merge costs a full CI round. A group carries minor and patch bumps only,
+# and cargo majors are ignored outright — a major bump can change behaviour, and
+# `dependabot-auto-merge.yml` leaves one open for a person anyway. Action majors
+# still arrive, because `actions/checkout@v8` is how an action is upgraded.
 version: 2
 updates:
   - package-ecosystem: cargo
@@ -6,8 +12,21 @@ updates:
     schedule:
       interval: weekly
     target-branch: "dev"
+    groups:
+      cargo-weekly:
+        applies-to: version-updates
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
     target-branch: "dev"
+    groups:
+      actions-weekly:
+        applies-to: version-updates
+        patterns: ["*"]
+        update-types: ["minor", "patch"]

@@ -29,6 +29,8 @@ Rules that follow from this:
   land there by default.
 - `main` is protected by the "Protect main" ruleset (§4): no force-push, no
   deletion, no direct push, and `fmt`, `ci`, `msrv` and `CodeQL` must be green.
+- A pull request into `dev` needs the same four checks (§4), which is also what a
+  Dependabot auto-merge waits on; a direct push still works through the bypass.
 - Feature branches are short-lived and deleted after merge. If a branch's work
   is merged, the branch goes.
 - Never leave a stale branch on origin. A branch that is not `dev` or `main`
@@ -44,6 +46,7 @@ All of these are required. Copy them from boxvibe rather than retyping.
 .github/workflows/udeps.yml
 .github/workflows/codeql.yml
 .github/workflows/release.yml
+.github/workflows/dependabot-auto-merge.yml
 .github/codeql/codeql-config.yml
 .github/dependabot.yml
 .cursor/rules/versioning-and-testing.mdc
@@ -65,6 +68,9 @@ on:
     branches: [main, dev]
   pull_request:
     branches: [main, dev]
+  # `dependabot-auto-merge` asks for this by hand: a merge made with the
+  # workflow's token does not raise the push above.
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -373,8 +379,19 @@ Replace `<repo>` with the crate name.
 
 Dependabot PRs target `dev`, never `main`.
 
+Grouped, not one PR per crate: every merge costs a full CI round, so four patch
+bumps belong in one review. A group takes minor and patch bumps only. Cargo
+majors are ignored outright — a major bump can change behaviour — while action
+majors still arrive, because `actions/checkout@v8` is how an action is upgraded.
+
 ```yaml
 # Weekly pull requests for newer crates and newer GitHub Actions.
+#
+# One pull request per ecosystem per week, grouped, instead of one per crate:
+# every merge costs a full CI round. A group carries minor and patch bumps only,
+# and cargo majors are ignored outright — a major bump can change behaviour, and
+# `dependabot-auto-merge.yml` leaves one open for a person anyway. Action majors
+# still arrive, because `actions/checkout@v8` is how an action is upgraded.
 version: 2
 updates:
   - package-ecosystem: cargo
@@ -382,11 +399,107 @@ updates:
     schedule:
       interval: weekly
     target-branch: "dev"
+    groups:
+      cargo-weekly:
+        applies-to: version-updates
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
     target-branch: "dev"
+    groups:
+      actions-weekly:
+        applies-to: version-updates
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
+```
+
+### `.github/workflows/dependabot-auto-merge.yml`
+
+Turns on auto-merge for a Dependabot PR, so it lands by itself once `fmt`, `ci`,
+`msrv` and `CodeQL` are green. A major bump is left open for a person.
+
+It has to be `pull_request_target`: a Dependabot-triggered run gets a read-only
+token, so `pull_request` could not enable anything. That event runs with a write
+token, which is why the job never checks out the pull request and only calls the
+API, and why it is gated on the author being `dependabot[bot]`.
+
+`retest-dev` exists because a merge made with the workflow's own token does not
+raise `push`, so `ci` would never run on `dev`'s new head.
+`workflow_dispatch` is the one event such a token still raises, hence the
+dispatch in `ci.yml`.
+
+```yaml
+# Dependabot's patch and minor updates merge themselves once the four checks
+# pass. A major bump stays open to be read: that is the one where behaviour
+# changes, and merging it is a decision rather than a chore.
+name: dependabot-auto-merge
+
+on:
+  pull_request_target:
+    branches: [dev]
+    types: [opened, synchronize, reopened, closed]
+
+permissions:
+  contents: write
+  pull-requests: write
+
+# One run per pull request: a newer push makes the earlier decision stale.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  # `pull_request_target` runs with a write token, so it must never run the pull
+  # request's own code. This job only calls the API, and the login check is what
+  # keeps every other author out of it.
+  auto-merge:
+    if: github.event.action != 'closed' && github.event.pull_request.user.login == 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Read the update type
+        id: meta
+        uses: dependabot/fetch-metadata@v3
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: A major bump waits for a person
+        if: steps.meta.outputs.update-type == 'version-update:semver-major'
+        run: echo "::notice::${{ steps.meta.outputs.dependency-names }} is a major bump; leaving #${{ github.event.pull_request.number }} open."
+
+      - name: Ask GitHub to merge it once the checks pass
+        if: steps.meta.outputs.update-type != 'version-update:semver-major'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          # Already on: enabling it twice is an error, not something to report.
+          state=$(gh pr view "$PR" -R "$GITHUB_REPOSITORY" --json autoMergeRequest --jq '.autoMergeRequest != null')
+          if [ "$state" = "true" ]; then
+            echo "auto-merge is already on for #$PR"
+            exit 0
+          fi
+          gh pr merge "$PR" -R "$GITHUB_REPOSITORY" --auto --merge
+
+  # A merge made with this workflow's token does not trigger the push workflows,
+  # so `dev` would take a week of Dependabot merges with nothing run on its head.
+  # Ask for `ci` on `dev` by hand instead: `workflow_dispatch` is the one event a
+  # token-made push still raises.
+  retest-dev:
+    if: >-
+      github.event.action == 'closed' &&
+      github.event.pull_request.merged &&
+      github.event.pull_request.merged_by.login == 'github-actions[bot]'
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh workflow run ci.yml -R "$GITHUB_REPOSITORY" --ref dev
 ```
 
 ### `.cursor/rules/versioning-and-testing.mdc`
@@ -410,7 +523,7 @@ preferences; they are what makes the branch model hold.
 | `allow_squash_merge` | `true` | |
 | `allow_merge_commit` | `true` | |
 | `allow_rebase_merge` | `true` | |
-| `allow_auto_merge` | `false` | Merges are deliberate. |
+| `allow_auto_merge` | `true` | A Dependabot PR turns it on for itself, see §2. |
 | `allow_update_branch` | `false` | |
 | `delete_branch_on_merge` | `false` | Branches are deleted deliberately, see §6. |
 | `homepage` | `""` | Never point at an upstream project's site. |
@@ -422,16 +535,22 @@ gh api -X PATCH repos/mortbrew/<repo> \
   -f default_branch=dev \
   -F has_issues=true -F has_wiki=true -F has_projects=true -F has_discussions=false \
   -F allow_squash_merge=true -F allow_merge_commit=true -F allow_rebase_merge=true \
-  -F allow_auto_merge=false -F allow_update_branch=false -F delete_branch_on_merge=false \
+  -F allow_auto_merge=true -F allow_update_branch=false -F delete_branch_on_merge=false \
   -f homepage=''
 ```
 
-## 4. The "Protect main" ruleset
+## 4. The rulesets
 
-This is the safety net. It is a **ruleset**, not legacy branch protection, and
-it names `refs/heads/main` **explicitly** — never `~DEFAULT_BRANCH`. The
-default branch is `dev`, so a `~DEFAULT_BRANCH` ruleset would protect the wrong
-branch the moment the default changes. That mistake has already happened once.
+Two rulesets. "Protect main" is the safety net on the release branch. "Protect
+dev's checks" is what makes a Dependabot auto-merge mean something: with no
+required check on `dev`, auto-merge would merge on nothing at all.
+
+Both are **rulesets**, not legacy branch protection, and both name their branch
+**explicitly** — never `~DEFAULT_BRANCH`. The default branch is `dev`, so a
+`~DEFAULT_BRANCH` ruleset would protect the wrong branch the moment the default
+changes. That mistake has already happened once.
+
+### Protect main
 
 Create it with:
 
@@ -504,6 +623,52 @@ request at hand, and a required check that blocks on someone else's CVE stops
 releases for reasons the author cannot fix; `udeps` needs nightly and is a
 hygiene signal, not a merge gate. §7 still says to read every check.
 
+### Protect dev's checks
+
+One rule and one bypass. `required_status_checks` is the gate a Dependabot
+auto-merge waits on, and it is the same four checks as `main`. The admin bypass
+keeps `dev` pushable by hand, which is how work lands today; Dependabot has no
+bypass, so it can only merge green.
+
+`strict_required_status_checks_policy` stays `false` so a stale Dependabot PR is
+not stranded — nothing rebases it. The gap that leaves is closed on the other
+side: `retest-dev` in §2 runs `ci` on `dev` once the bot's merge lands.
+
+```sh
+gh api -X POST repos/mortbrew/<repo>/rulesets --input - <<'JSON'
+{
+  "name": "Protect dev's checks",
+  "target": "branch",
+  "enforcement": "active",
+  "conditions": {
+    "ref_name": { "include": ["refs/heads/dev"], "exclude": [] }
+  },
+  "bypass_actors": [
+    { "actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": "always" }
+  ],
+  "rules": [
+    {
+      "type": "required_status_checks",
+      "parameters": {
+        "strict_required_status_checks_policy": false,
+        "do_not_enforce_on_create": false,
+        "required_status_checks": [
+          { "context": "fmt" },
+          { "context": "ci" },
+          { "context": "msrv" },
+          { "context": "CodeQL" }
+        ]
+      }
+    }
+  ]
+}
+JSON
+```
+
+`actor_id` 5 is the repository admin role. Without the bypass, a ruleset's
+`required_status_checks` also blocks a plain push to `dev`, because a new commit
+has no checks yet — and that would stop the one thing `dev` is for.
+
 ## 5. Security settings
 
 All of these must be **on**:
@@ -548,13 +713,16 @@ for b in <deleted branches>; do git config --remove-section "branch.$b"; done
 
 ## 7. Before merging or releasing, read every check
 
-The ruleset requires `fmt`, `ci`, `msrv` and `CodeQL`. A pull request can still
-merge with `audit` red, and it can merge with any check that is not in that list.
-That has happened: a release PR merged while CodeQL was failing, before it was
-required, because only the required three were looked at.
+The rulesets require `fmt`, `ci`, `msrv` and `CodeQL` on both branches. A pull
+request can still merge with `audit` red, and it can merge with any check that is
+not in that list. That has happened: a release PR merged while CodeQL was
+failing, before it was required, because only the required three were looked at.
 
 - Run `gh pr checks <n>` and read **all** of it, not just the required contexts.
   Anything not `pass` is a blocker until it is understood.
+- A Dependabot PR merges itself, so no one reads its checks first. That is why it
+  is capped at minor and patch bumps and a major one is left open — read a major
+  exactly as you would read a hand-written PR.
 - `codeql` failing means new code-scanning alerts. Read them with
   `gh api repos/mortbrew/<repo>/code-scanning/alerts?state=open` and fix or
   dismiss each one with a reason. Do not merge on top of them.
@@ -629,6 +797,8 @@ named `v0.6.3-dev` would ship a binary claiming to be a source build.
 - Update `Cargo.lock` with `cargo update --workspace --offline`, never by hand.
 - `CHANGELOG.md` sections are historical records of shipped releases, so they
   keep the version that shipped, without the suffix.
+- Dependabot writes no changelog section, so the bumps worth mentioning are one
+  Internal line in the next release, added by hand with the tag.
 - The literal `"0.4.0"` in `src/snapshot.rs` is fabricated update data for the
   screenshots; leave it.
 - A source build reporting no update available is expected, not a bug.
@@ -641,15 +811,17 @@ Run all of this. Every line must pass before the repo counts as set up.
 # 1. Exactly two branches, and dev is the default.
 gh api repos/mortbrew/<repo>/branches --paginate -q '.[].name'   # dev, main
 gh api repos/mortbrew/<repo> -q '.default_branch'                # dev
+gh api repos/mortbrew/<repo> -q '.allow_auto_merge'              # true
 
-# 2. The ruleset protects main, and requires the four checks.
+# 2. The rulesets protect main, and gate dev on the four checks.
 gh api repos/mortbrew/<repo>/rulesets -q '.[].id' | while read id; do
   gh api repos/mortbrew/<repo>/rulesets/$id \
     -q '{name:.name, include:.conditions.ref_name.include, rules:[.rules[].type],
          required:[.rules[]|select(.type=="required_status_checks")|.parameters.required_status_checks[].context]}'
 done
-# expect: include ["refs/heads/main"], rules include pull_request and
-#         required_status_checks, required ["fmt","ci","msrv","CodeQL"]
+# expect: main -> pull_request and required_status_checks, required
+#         ["fmt","ci","msrv","CodeQL"]; dev -> required_status_checks only,
+#         the same four contexts, and a bypass for the repository admin role
 
 # 3. Security settings are on.
 gh api repos/mortbrew/<repo> -q '.security_and_analysis'
@@ -679,7 +851,7 @@ git log --oneline --all --not --remotes=origin | wc -l           # 0
 2. Push `dev` and `main`. Make `dev` the default **before** creating the
    ruleset, so the ruleset's explicit `refs/heads/main` is unambiguous.
 3. Add the files in §2. Fix the crate name in `release.yml`.
-4. Create the ruleset in §4.
+4. Create both rulesets in §4.
 5. Turn on the security settings in §5.
 6. Push to `dev` and wait for `ci`, `audit` and `codeql` to go green. Fix
    whatever they find — a new repo almost always has formatting and clippy

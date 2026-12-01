@@ -1,0 +1,65 @@
+# Dependabot's patch and minor updates merge themselves once the four checks
+# pass. A major bump stays open to be read: that is the one where behaviour
+# changes, and merging it is a decision rather than a chore.
+name: dependabot-auto-merge
+
+on:
+  pull_request_target:
+    branches: [dev]
+    types: [opened, synchronize, reopened, closed]
+
+permissions:
+  contents: write
+  pull-requests: write
+
+# One run per pull request: a newer push makes the earlier decision stale.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  # `pull_request_target` runs with a write token, so it must never run the pull
+  # request's own code. This job only calls the API, and the login check is what
+  # keeps every other author out of it.
+  auto-merge:
+    if: github.event.action != 'closed' && github.event.pull_request.user.login == 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Read the update type
+        id: meta
+        uses: dependabot/fetch-metadata@v3
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: A major bump waits for a person
+        if: steps.meta.outputs.update-type == 'version-update:semver-major'
+        run: echo "::notice::${{ steps.meta.outputs.dependency-names }} is a major bump; leaving #${{ github.event.pull_request.number }} open."
+
+      - name: Ask GitHub to merge it once the checks pass
+        if: steps.meta.outputs.update-type != 'version-update:semver-major'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          # Already on: enabling it twice is an error, not something to report.
+          state=$(gh pr view "$PR" -R "$GITHUB_REPOSITORY" --json autoMergeRequest --jq '.autoMergeRequest != null')
+          if [ "$state" = "true" ]; then
+            echo "auto-merge is already on for #$PR"
+            exit 0
+          fi
+          gh pr merge "$PR" -R "$GITHUB_REPOSITORY" --auto --merge
+
+  # A merge made with this workflow's token does not trigger the push workflows,
+  # so `dev` would take a week of Dependabot merges with nothing run on its head.
+  # Ask for `ci` on `dev` by hand instead: `workflow_dispatch` is the one event a
+  # token-made push still raises.
+  retest-dev:
+    if: >-
+      github.event.action == 'closed' &&
+      github.event.pull_request.merged &&
+      github.event.pull_request.merged_by.login == 'github-actions[bot]'
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh workflow run ci.yml -R "$GITHUB_REPOSITORY" --ref dev

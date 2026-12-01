@@ -827,8 +827,8 @@ actionlint .github/workflows/*.yml
 # 5. The four checks are green on dev.
 gh run list --branch dev --limit 4
 
-# 6. No code-scanning alerts.
-gh api repos/mortbrew/<repo>/code-scanning/alerts -q 'length'    # 0
+# 6. No open code-scanning alerts.
+gh api 'repos/mortbrew/<repo>/code-scanning/alerts?state=open' -q 'length'   # 0
 
 # 7. The tree passes the checks locally, on the declared MSRV too.
 cargo fmt --check

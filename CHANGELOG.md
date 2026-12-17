@@ -12,6 +12,7 @@ Internal bullets are for maintainers and never reach the screen.
 
 ### Internal
 - **Dependabot's patch and minor pull requests merge themselves.** One grouped pull request per ecosystem per week instead of one per crate, and a merge lands once `fmt`, `ci`, `msrv` and `CodeQL` are green; a major bump stays open for Toby. Such a merge is the bot's, and it raises no event at all, so `ci` also runs on a daily timer.
+- **Dependabot auto-merge runs again on public repositories.** GitHub now blocks `pull_request_target` by default there, so the repo carries an Actions event policy allowing it for `dependabot-auto-merge.yml` only; without it the workflow ended in `startup_failure` and left bump PRs open.
 
 ## 0.6.6 (2026-11-25)
 

@@ -6,6 +6,9 @@
 # `github-actions[bot]`, and GitHub raises no event for a token's work, so not
 # even a `closed` trigger would fire afterwards. `ci.yml`'s daily timer is the
 # net under that, not a reaction to the merge.
+#
+# `pull_request_target` is blocked by default in public repositories, so this
+# workflow is named in the repository's Actions event policy (docs/setup.md §3).
 name: dependabot-auto-merge
 
 on:

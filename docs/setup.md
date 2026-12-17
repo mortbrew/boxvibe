@@ -433,6 +433,9 @@ token, so `pull_request` could not enable anything. That event runs with a write
 token, which is why the job never checks out the pull request and only calls the
 API, and why it is gated on the author being `dependabot[bot]`.
 
+GitHub blocks `pull_request_target` by default in public repositories, so §3
+creates a repository Actions policy allowing it for this workflow file only.
+
 The merge it enables is attributed to `github-actions[bot]`, and GitHub raises no
 event for a token's work — not a `push`, and not a `closed` pull request, so no
 job of ours can react to it. `ci.yml`'s daily timer is the net under that. A
@@ -449,6 +452,9 @@ done here.
 # `github-actions[bot]`, and GitHub raises no event for a token's work, so not
 # even a `closed` trigger would fire afterwards. `ci.yml`'s daily timer is the
 # net under that, not a reaction to the merge.
+#
+# `pull_request_target` is blocked by default in public repositories, so this
+# workflow is named in the repository's Actions event policy (docs/setup.md §3).
 name: dependabot-auto-merge
 
 on:
@@ -532,6 +538,37 @@ gh api -X PATCH repos/mortbrew/<repo> \
   -F allow_squash_merge=true -F allow_merge_commit=true -F allow_rebase_merge=true \
   -F allow_auto_merge=true -F allow_update_branch=false -F delete_branch_on_merge=false \
   -f homepage=''
+```
+
+### Actions policy: allow `pull_request_target` for the auto-merge workflow
+
+GitHub blocks `pull_request_target` by default in public repositories. The
+Dependabot auto-merge workflow needs it because a `pull_request` run gets a
+read-only token for a Dependabot PR and cannot enable auto-merge. This policy
+allows only that event, only on that one workflow file; every other workflow
+keeps the default policy.
+
+```sh
+gh api -X POST repos/mortbrew/<repo>/actions/policies --input - <<'JSON'
+{
+  "name": "Allow pull_request_target for dependabot-auto-merge",
+  "enforcement": "active",
+  "conditions": {
+    "workflow_path": {
+      "include": [".github/workflows/dependabot-auto-merge.yml"],
+      "exclude": []
+    }
+  },
+  "rules": [
+    {
+      "type": "restrict_action_events",
+      "parameters": {
+        "allowed_events": ["pull_request_target"]
+      }
+    }
+  ]
+}
+JSON
 ```
 
 ## 4. The rulesets
@@ -818,31 +855,38 @@ done
 #         ["fmt","ci","msrv","CodeQL"]; dev -> required_status_checks only,
 #         the same four contexts, and a bypass for the repository admin role
 
-# 3. Security settings are on.
+# 3. The Actions policy allows pull_request_target only for the auto-merge workflow.
+gh api 'repos/mortbrew/<repo>/actions/policies?has_parents=true' \
+  -q '.policies[] | {name, enforcement, conditions, rules}'
+# expect one active policy: workflow_path .github/workflows/dependabot-auto-merge.yml,
+# restrict_action_events allowing pull_request_target
+
+# 4. Security settings are on.
 gh api repos/mortbrew/<repo> -q '.security_and_analysis'
 
-# 4. Every workflow is valid YAML and passes actionlint.
+# 5. Every workflow is valid YAML and passes actionlint.
 actionlint .github/workflows/*.yml
 
-# 5. The four checks are green on dev.
+# 6. The four checks are green on dev.
 gh run list --branch dev --limit 4
 
-# 6. No open code-scanning alerts.
+# 7. No open code-scanning alerts.
 gh api 'repos/mortbrew/<repo>/code-scanning/alerts?state=open' -q 'length'   # 0
 
-# 7. The tree passes the checks locally, on the declared MSRV too.
+# 8. The tree passes the checks locally, on the declared MSRV too.
 cargo fmt --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 cargo +$(sed -n 's/^rust-version = "\(.*\)"/\1/p' Cargo.toml) build --locked
 
-# 8. Nothing local is unpushed.
+# 9. Nothing local is unpushed.
 git log --oneline --all --not --remotes=origin | wc -l           # 0
 ```
 
 ## 11. Bringing a new repo up to this
 
-1. Create the repo, then set the settings in §3.
+1. Create the repo, then set the settings in §3, including the Actions policy
+   that allows `pull_request_target` for the auto-merge workflow.
 2. Push `dev` and `main`. Make `dev` the default **before** creating the
    ruleset, so the ruleset's explicit `refs/heads/main` is unambiguous.
 3. Add the files in §2. Fix the crate name in `release.yml`.

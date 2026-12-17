@@ -6,7 +6,6 @@ rust-version = "1.90"
 description = "Pandora in the terminal: a CarPlay-style TUI with stations, thumbs, themes and icon sets (Rust + ratatui)"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/mortbrew/boxvibe"
-homepage = "https://github.com/mortbrew/boxvibe"
 readme = "README.md"
 keywords = ["pandora", "tui", "ratatui", "music", "terminal"]
 categories = ["command-line-utilities", "multimedia::audio"]
